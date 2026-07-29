@@ -258,11 +258,12 @@ namespace ImGui
 		const bool canvas_hovered = IsItemHovered();
 
 	    // Double-click to add a point
-	    if (canvas_hovered && IsMouseDoubleClicked(0))
+		constexpr float min_tan_time = 0.01f;
+		if (canvas_hovered && IsMouseDoubleClicked(0))
 	    {
 	    	float new_t = ((GetIO().MousePos.x - bb.Min.x) / w) * max_time;
 	    	float new_v = 1.0f - (GetIO().MousePos.y - bb.Min.y) / h;
-	    	curve.mPoints.push_back({{new_t, new_v}, {-0.1f, 0.0f}, {0.1f, 0.0f}});
+	    	curve.mPoints.push_back({{new_t, new_v}, {-min_tan_time, 0.0f}, {min_tan_time, 0.0f}});
 	    	curve.mPoints.back().mInterp = curve.mPoints.front().mInterp; // Simply match the interpolation mode of the first point
 	    	curve.invalidate();
 	    	value_changed = true;
@@ -283,7 +284,7 @@ namespace ImGui
 
 		// Sample the curve into a single polyline, where the number of samples and their
 		// placement depend on the interpolation mode of the segment that starts at every point
-	    constexpr int bezier_sample_rate = 8;
+	    constexpr int bezier_sample_rate = 16;
 		std::vector<ImVec2> line;
 		line.reserve(sorted.size()*bezier_sample_rate + 1);
 
@@ -330,57 +331,121 @@ namespace ImGui
 		draw_list->AddPolyline(line.data(), static_cast<int>(line.size()),
 			GetColorU32(ImGuiCol_PlotLines), ImDrawFlags_None, 2.0f);
 
+		// Draws draggable handles for the in/out tangents of points
+		bool tan_hovered = false;
+		auto tan_handle = [&](int index, bool in_tan)
+		{
+			auto& point = *sorted[index];
+			auto& tan = in_tan ? point.mInTan : point.mOutTan;
+			auto& other_tan = in_tan ? point.mOutTan : point.mInTan;
+
+			const auto tan_pos = translate(point.mPos.mTime + tan.mTime, point.mPos.mValue + tan.mValue);
+
+			constexpr float hov_rad = 7.0f;
+			const ImRect tan_bb(ImVec2(tan_pos.x - hov_rad, tan_pos.y - hov_rad), ImVec2(tan_pos.x + hov_rad, tan_pos.y + hov_rad));
+			const auto tan_id = GetID(nap::utility::stringFormat("%s_point%d_%s", label, index, in_tan ? "intan" : "outtan").c_str());
+
+			bool hovered = false, held = false;
+			if (ItemAdd(tan_bb, tan_id))
+			{
+				ButtonBehavior(tan_bb, tan_id, &hovered, &held);
+				tan_hovered = tan_hovered || hovered;
+			}
+
+			// Drag handle
+			if (held)
+			{
+				const auto mouse_dx = GetIO().MouseDelta;
+				const float new_t = tan.mTime + (mouse_dx.x/w) * max_time;
+				const float new_v = tan.mValue - mouse_dx.y/h;
+
+				// In tangents point backwards in time, out tangents forwards.
+				// Prevent the handle from collapsing with a minimum length
+				// and keep the tan point inside the canvas.
+				tan.mTime = in_tan ?
+					glm::clamp(new_t, -point.mPos.mTime, -min_tan_time) :
+					glm::clamp(new_t, min_tan_time, max_time - point.mPos.mTime);
+				tan.mValue = glm::clamp(new_v, -point.mPos.mValue, 1.0f - point.mPos.mValue);
+
+				// Mirror the opposite tangent to keep the curve smooth across the point
+				if (point.mTangentsAligned)
+				{
+					other_tan.mTime = -tan.mTime;
+					other_tan.mValue = -tan.mValue;
+				}
+				value_changed = true;
+			}
+
+			const auto pos = translate(point.mPos.mTime, point.mPos.mValue);
+			draw_list->AddLine(pos, tan_pos, GetColorU32(ImGuiCol_PlotLines, 0.5f), 1.0f);
+			draw_list->AddCircleFilled(tan_pos, hov_rad*0.5f,
+				GetColorU32(hovered||held ? ImGuiCol_ButtonHovered : ImGuiCol_SliderGrab));
+		};
+
+		// Tangent handles are added before the key points, which draws the points on top of the
+		// tangent lines and ensures a handle overlapping a point can still be grabbed
+		for (int i = 0; i < sorted.size(); ++i)
+		{
+			// The out tangent shapes the segment that starts at this point, the in tangent the one that ends here.
+			// Only show a handle when the segment it affects is interpolated as a bezier
+			if (i > 0 && sorted[i-1]->mInterp == nap::math::ECurveInterp::Bezier)
+				tan_handle(i, true);
+
+			if (i < sorted.size()-1 && sorted[i]->mInterp == nap::math::ECurveInterp::Bezier)
+				tan_handle(i, false);
+		}
+
 		// Key points
 		int point_to_delete = -1;
 		bool point_hovered = false;
-	    for (int i = 0; i < sorted.size(); ++i)
-	    {
-	    	auto& p0 = sorted[i]->mPos;
-	    	const auto& p1 = sorted[i+1]->mPos;
+		for (int i = 0; i < sorted.size(); ++i)
+		{
+			auto& p0 = sorted[i]->mPos;
+			const auto& p1 = sorted[i+1]->mPos;
 
-	    	constexpr float hov_rad = 10.0f;
-	        ImVec2 hov_pos = translate(p0.mTime, p0.mValue);
-	        ImRect hov_bb(ImVec2(hov_pos.x - hov_rad, hov_pos.y - hov_rad), ImVec2(hov_pos.x + hov_rad, hov_pos.y + hov_rad));
+			constexpr float hov_rad = 10.0f;
+			ImVec2 hov_pos = translate(p0.mTime, p0.mValue);
+			ImRect hov_bb(ImVec2(hov_pos.x - hov_rad, hov_pos.y - hov_rad), ImVec2(hov_pos.x + hov_rad, hov_pos.y + hov_rad));
 
-	    	const auto hov_id = GetID(nap::utility::stringFormat("point%d", i).c_str());
-	    	if (!ItemAdd(hov_bb, hov_id))
-	    		return false;
+			const auto hov_id = GetID(nap::utility::stringFormat("point%d", i).c_str());
+			if (!ItemAdd(hov_bb, hov_id))
+				return false;
 
-	    	bool hovered, held;
-	        ButtonBehavior(hov_bb, hov_id, &hovered, &held);
-	    	point_hovered = point_hovered || hovered;
+			bool hovered, held;
+			ButtonBehavior(hov_bb, hov_id, &hovered, &held);
+			point_hovered = point_hovered || hovered;
 
-	    	// Mark point for deletion
-	    	// Ensure the first and last points cannot be deleted
-	    	if (hovered && i!=0 && i!=sorted.size()-1 && GetIO().MouseClicked[1])
-	    		point_to_delete = i;
+			// Mark point for deletion
+			// Ensure the first and last points cannot be deleted
+			if (hovered && i!=0 && i!=sorted.size()-1 && GetIO().MouseClicked[1])
+				point_to_delete = i;
 
-	    	// Drag point
-	        if (held)
-	        {
-	        	// Drag point
-	        	const auto mouse_dx = GetIO().MouseDelta;
+			// Drag point
+			if (held)
+			{
+				// Drag point
+				const auto mouse_dx = GetIO().MouseDelta;
 
-	            // Constrain time within neighbors
-	            float min_t = (i == 0) ? 0.0f : sorted[i-1]->mPos.mTime + 1e-3f;
-	            float max_t = (i == sorted.size()-1) ? max_time : p1.mTime - 1e-3f;
+				// Constrain time within neighbors
+				float min_t = (i == 0) ? 0.0f : sorted[i-1]->mPos.mTime + 1e-3f;
+				float max_t = (i == sorted.size()-1) ? max_time : p1.mTime - 1e-3f;
 
-	        	// Snap first and last point to 0 and 1
-	        	min_t = (i == curve.mPoints.size()-1) ? 1.0f : min_t;
-	        	max_t = (i == 0) ? 0.0f : max_t;
+				// Snap first and last point to 0 and 1
+				min_t = (i == curve.mPoints.size()-1) ? 1.0f : min_t;
+				max_t = (i == 0) ? 0.0f : max_t;
 
-	        	// Update time
-	            float new_t = p0.mTime + (mouse_dx.x/w) * max_time;
+				// Update time
+				float new_t = p0.mTime + (mouse_dx.x/w) * max_time;
 				p0.mTime = glm::clamp(new_t, min_t, max_t);
 
-	            // Update value
-	            float new_v = p0.mValue - mouse_dx.y/h;
-	            p0.mValue = glm::clamp(new_v, 0.0f, 1.0f);
-	            value_changed = true;
-	        }
-	        ImU32 col = GetColorU32(hovered||held ? ImGuiCol_ButtonHovered : ImGuiCol_SliderGrab);
-	        draw_list->AddCircleFilled(hov_pos, hov_rad*0.75f, col);
-	    }
+				// Update value
+				float new_v = p0.mValue - mouse_dx.y/h;
+				p0.mValue = glm::clamp(new_v, 0.0f, 1.0f);
+				value_changed = true;
+			}
+			ImU32 col = GetColorU32(hovered||held ? ImGuiCol_ButtonHovered : ImGuiCol_SliderGrab);
+			draw_list->AddCircleFilled(hov_pos, hov_rad*0.75f, col);
+		}
 		PopClipRect();
 
 		// Delete the point after rendering

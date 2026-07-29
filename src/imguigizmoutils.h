@@ -37,7 +37,7 @@ namespace ImGui
 
 	/**
 	 * Widget for editing float curves.
-	 * @return
+	 * @return true if the curve was changed
 	 */
 	bool NAPAPI Curve(const char* label, nap::math::FloatFCurve& curve);
 }
