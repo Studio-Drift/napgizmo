@@ -8,6 +8,7 @@
 // External Includes
 #include <renderservice.h>
 #include <algorithm>
+#include <array>
 #include <vector>
 #include <renderglobals.h>
 #include <triangleiterator.h>
@@ -253,12 +254,16 @@ namespace ImGui
 
 		bool value_changed = false;
 
+		// Cache canvas hover state, the key points are added as items further down
+		const bool canvas_hovered = IsItemHovered();
+
 	    // Double-click to add a point
-	    if (IsItemHovered() && IsMouseDoubleClicked(0))
+	    if (canvas_hovered && IsMouseDoubleClicked(0))
 	    {
 	    	float new_t = ((GetIO().MousePos.x - bb.Min.x) / w) * max_time;
 	    	float new_v = 1.0f - (GetIO().MousePos.y - bb.Min.y) / h;
 	    	curve.mPoints.push_back({{new_t, new_v}, {-0.1f, 0.0f}, {0.1f, 0.0f}});
+	    	curve.mPoints.back().mInterp = curve.mPoints.front().mInterp; // Simply match the interpolation mode of the first point
 	    	curve.invalidate();
 	    	value_changed = true;
 	    }
@@ -276,34 +281,58 @@ namespace ImGui
 			return lhs.mPos.mTime < rhs.mPos.mTime;
 		});
 
-	    constexpr int segment_sample_rate = 8;
-		const int segment_count = sorted.size()*segment_sample_rate;
-		std::vector<glm::vec2> bezier;
-		bezier.reserve(segment_count);
+		// Sample the curve into a single polyline, where the number of samples and their
+		// placement depend on the interpolation mode of the segment that starts at every point
+	    constexpr int bezier_sample_rate = 8;
+		std::vector<ImVec2> line;
+		line.reserve(sorted.size()*bezier_sample_rate + 1);
 
 		for (size_t i = 0; i < sorted.size()-1; ++i)
 		{
 			const auto& p0 = sorted[i]->mPos;
 			const auto& p1 = sorted[i+1]->mPos;
-			const float dx = p1.mTime-p0.mTime;
-			const float step = dx/static_cast<float>(segment_count);
-			for (int j = 0; j <= segment_count; ++j)
+			switch (sorted[i]->mInterp)
 			{
-				const float t = p0.mTime + j*step;
-				bezier.emplace_back(t, curve.evaluate(t));
+				case nap::math::ECurveInterp::Bezier:
+				{
+					// Sample the segment, the curve performs the interpolation
+					const float dx = p1.mTime-p0.mTime;
+					for (int j = 0; j < bezier_sample_rate; ++j)
+					{
+						const float t = p0.mTime + (dx*static_cast<float>(j)) / bezier_sample_rate;
+						line.emplace_back(translate(t, curve.evaluate(t)));
+					}
+					break;
+				}
+				case nap::math::ECurveInterp::Linear:
+				{
+					// Straight line to the next point, which is appended by the next segment
+					line.emplace_back(translate(p0.mTime, p0.mValue));
+					break;
+				}
+				case nap::math::ECurveInterp::Stepped:
+				{
+					// Hold the value until the next point, the vertical step is
+					// formed by the first sample of the next segment
+					line.emplace_back(translate(p0.mTime, p0.mValue));
+					line.emplace_back(translate(p1.mTime, p0.mValue));
+					break;
+				}
+				default:
+					assert(false);
 			}
 		}
 
-		// Bezier lines
-		for (int i = 0; i < bezier.size()-1; ++i)
-		{
-			const auto& p0 = bezier[i];
-			const auto& p1 = bezier[i+1];
-			draw_list->AddLine(translate(p0.x, p0.y), translate(p1.x, p1.y), GetColorU32(ImGuiCol_PlotLines), 2.0f);
-		}
+		// Close off with last point
+		const auto& last = sorted.back()->mPos;
+		line.emplace_back(translate(last.mTime, last.mValue));
+
+		draw_list->AddPolyline(line.data(), static_cast<int>(line.size()),
+			GetColorU32(ImGuiCol_PlotLines), ImDrawFlags_None, 2.0f);
 
 		// Key points
 		int point_to_delete = -1;
+		bool point_hovered = false;
 	    for (int i = 0; i < sorted.size(); ++i)
 	    {
 	    	auto& p0 = sorted[i]->mPos;
@@ -319,6 +348,7 @@ namespace ImGui
 
 	    	bool hovered, held;
 	        ButtonBehavior(hov_bb, hov_id, &hovered, &held);
+	    	point_hovered = point_hovered || hovered;
 
 	    	// Mark point for deletion
 	    	// Ensure the first and last points cannot be deleted
@@ -333,7 +363,7 @@ namespace ImGui
 
 	            // Constrain time within neighbors
 	            float min_t = (i == 0) ? 0.0f : sorted[i-1]->mPos.mTime + 1e-3f;
-	            float max_t = (i == curve.mPoints.size()-1) ? max_time : p1.mTime - 1e-3f;
+	            float max_t = (i == sorted.size()-1) ? max_time : p1.mTime - 1e-3f;
 
 	        	// Snap first and last point to 0 and 1
 	        	min_t = (i == curve.mPoints.size()-1) ? 1.0f : min_t;
@@ -363,6 +393,37 @@ namespace ImGui
 			curve.mPoints.erase(it);
 			curve.invalidate();
 			value_changed = true;
+		}
+
+		// Right-click canvas to change interpolation mode of the entire curve
+		const auto interp_popup = nap::utility::stringFormat("%s_interp", label);
+		if (canvas_hovered && !point_hovered && IsMouseClicked(ImGuiMouseButton_Right))
+			OpenPopup(interp_popup.c_str());
+
+		if (BeginPopup(interp_popup.c_str()))
+		{
+			static constexpr std::array<std::pair<const char*, nap::math::ECurveInterp>, 3> modes
+			{{
+				{ "Bezier",  nap::math::ECurveInterp::Bezier  },
+				{ "Linear",  nap::math::ECurveInterp::Linear  },
+				{ "Stepped", nap::math::ECurveInterp::Stepped }
+			}};
+
+			for (const auto& [name, mode] : modes)
+			{
+				// Only mark a mode selected when it applies to the entire curve
+				const bool selected = std::all_of(curve.mPoints.begin(), curve.mPoints.end(),
+					[m = mode](const auto& point) { return point.mInterp == m; });
+
+				if (MenuItem(name, nullptr, selected) && !selected)
+				{
+					for (auto& point : curve.mPoints)
+						point.mInterp = mode;
+					curve.invalidate();
+					value_changed = true;
+				}
+			}
+			EndPopup();
 		}
 
 		// Label
