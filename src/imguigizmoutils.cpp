@@ -67,7 +67,7 @@ namespace ImGui
 		auto* draw_list = GetWindowDrawList(); assert(draw_list != nullptr);
 		for (const auto& tri : triangles)
 		{
-			draw_list->AddTriangleFilled(tri.p[0], tri.p[1], tri.p[2],
+			draw_list->AddTriangleFilled({ tri.p[0].x, tri.p[0].y }, { tri.p[1].x, tri.p[1].y }, { tri.p[2].x, tri.p[2].y },
 				ColorConvertFloat4ToU32(ImVec4(tri.diffuse.x, tri.diffuse.y, tri.diffuse.z, 1.0f)));
 		}
 		return true;
@@ -329,7 +329,7 @@ namespace ImGui
 		line.emplace_back(translate(last.mTime, last.mValue));
 
 		draw_list->AddPolyline(line.data(), static_cast<int>(line.size()),
-			GetColorU32(ImGuiCol_PlotLines), ImDrawFlags_None, 2.0f);
+			GetColorU32(ImGuiCol_PlotLines), ImGuiDragFlags_None, 2.0f);
 
 		// Draws draggable handles for the in/out tangents of points
 		bool tan_hovered = false;
