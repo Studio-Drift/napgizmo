@@ -59,7 +59,7 @@ namespace nap
 				{
 					const float ratio = (mIndicator->mValue - mIndicator->mMinimum) / range;
 					const float x = inner_min.x + ratio * (inner_max.x - inner_min.x);
-					ImGui::GetWindowDrawList()->AddLine(ImVec2(x, inner_min.y), ImVec2(x, inner_max.y), IM_COL32(255, 255, 0, 255), 1.0f);
+					ImGui::GetWindowDrawList()->AddLine(ImVec2(x, inner_min.y), ImVec2(x, inner_max.y), ImGui::GetColorU32(ImGuiCol_SliderGrab), 1.0f);
 				}
 			}
 		}
